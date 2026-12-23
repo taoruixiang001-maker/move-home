@@ -1,0 +1,7 @@
+{
+ "id":"./","start_url":"./","scope":"./","display":"standalone",
+ "name":"MOVE 居家","short_name":"MOVE 居家","lang":"zh-CN",
+ "theme_color":"#101715","background_color":"#101715",
+ "description":"划船、反向飞鸟和侧平举示范，节奏跟练与本机训练记录",
+ "icons":[{"src":"./move-192.png","sizes":"192x192","type":"image/png"},{"src":"./move-512.png","sizes":"512x512","type":"image/png","purpose":"any maskable"}]
+}
