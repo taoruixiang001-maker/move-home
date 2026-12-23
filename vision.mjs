@@ -34,84 +34,159 @@ async function readLocal(){
   }catch{}
  }
 }
-// Never start a download from a local availability check.
+// A local availability check must never start a download.
+async function verifyLocal(){
+ await readLocal()
+ ready=false
+ if(stored.size===parts.length){
+  try{await decode(checked);ready=true}catch{}
+ }
+}
 export async function checkPoseSaved(){
  if(preparing)await preparing.catch(()=>{})
- else{
-  scan??=readLocal().finally(()=>{scan=undefined})
-  await scan
-  ready=typeof DecompressionStream==='function'&&stored.size===parts.length
- }
+ else await (scan??=verifyLocal().finally(()=>{scan=undefined}))
  return modelSaved()
 }
-async function download([file,size,sha]){
- for(let i=0;i<3;i++){
-  const controller=new AbortController()
-  const timer=setTimeout(()=>controller.abort(),[25000,45000,65000][i])
-  try{
-   const res=await fetch('./vendor/'+file,{signal:controller.signal,cache:i?'reload':'default'})
-   if(!res.ok)throw Error('HTTP '+res.status)
-   if(res.headers.get('content-type')?.includes('text/html'))throw Error('入口已失效或需要重新确认')
-   const bytes=await res.arrayBuffer()
-   if(!await valid(bytes,size,sha))throw Error('文件校验不符')
-   return bytes
-  }catch(e){
-   if(i===2)throw Error(file+' · '+(controller.signal.aborted?'下载超时':e.message))
-  }finally{clearTimeout(timer)}
-  progress('自动重试 '+(i+1))
-  await new Promise(r=>setTimeout(r,800*(i+1)))
+const timeouts=[25000,45000,65000,65000]
+async function download(job){
+ const {part:[file,size,sha],attempt}=job
+ const controller=new AbortController()
+ const timer=setTimeout(()=>controller.abort(),timeouts[attempt])
+ function corrupt(){
+  job.offset=0
+  throw Error('文件校验不符')
  }
+ try{
+  const headers=job.offset?{Range:'bytes='+job.offset+'-'}:{}
+  const res=await fetch('./vendor/'+file,{headers,signal:controller.signal,cache:attempt?'reload':'default'})
+  if(res.status===206){
+   const expected='bytes '+job.offset+'-'+(size-1)+'/'+size
+   if(!job.offset||res.headers.get('content-range')!==expected)corrupt()
+  }else if(res.status===200)job.offset=0
+  else{
+   if(res.status===416)job.offset=0
+   throw Error('HTTP '+res.status)
+  }
+  if(res.headers.get('content-type')?.includes('text/html'))corrupt()
+  job.bytes??=new Uint8Array(size)
+  function append(bytes){
+   if(job.offset+bytes.length>size)corrupt()
+   job.bytes.set(bytes,job.offset)
+   job.offset+=bytes.length
+  }
+  if(res.body?.getReader){
+   const reader=res.body.getReader()
+   for(;;){
+    const {value,done}=await reader.read()
+    if(done)break
+    append(value)
+   }
+  }else append(new Uint8Array(await res.arrayBuffer()))
+  if(job.offset!==size)throw Error('下载中断')
+  if(!await valid(job.bytes,size,sha))corrupt()
+  return job.bytes.buffer
+ }catch(e){
+  const timeout=controller.signal.aborted
+  controller.abort()
+  if(job.offset===size)job.offset=0
+  throw timeout?Error('下载超时'):e
+ }finally{clearTimeout(timer)}
 }
-async function unpack({size,sha,parts}){
- const packed=new Blob(parts.map(([name])=>checked.get(name)))
+async function unpack({size,sha,parts},source){
+ const packed=new Blob(parts.map(([name])=>source.get(name)))
  const stream=packed.stream().pipeThrough(new DecompressionStream('gzip'))
  const bytes=await new Response(stream).arrayBuffer()
  if(!await valid(bytes,size,sha))throw Error('解压后文件校验不符')
  return bytes
 }
-async function prepare(){
- if(typeof DecompressionStream!=='function')throw Error('浏览器无法解压模型，请升级系统或浏览器')
- await (scan??readLocal())
+async function decode(source){
+ const wasm=await unpack(groups[0],source)
+ const pose=await unpack(groups[1],source)
+ return {wasm,pose}
+}
+async function save(cache,[file,,sha],bytes){
+ checked.set(file,bytes)
+ if(cache)try{
+  await cache.put('/_pose/'+sha,new Response(bytes))
+  stored.add(file)
+ }catch{}
+}
+async function importFile(file,status,bar){
+ const invalid='模型包不完整或版本不符，请重新选择完整的 MOVE 模型包'
+ if(file?.size!==parts.reduce((sum,[,size])=>sum+size,0))throw Error(invalid)
+ let data
+ try{data=await file.arrayBuffer()}catch{throw Error('无法读取模型包，请先保存到本机再选择')}
+ if(data.byteLength!==file.size)throw Error(invalid)
+ const source=new Map()
+ let offset=0
+ for(const [name,size,sha] of parts){
+  const bytes=data.slice(offset,offset+size)
+  if(!await valid(bytes,size,sha))throw Error(invalid)
+  source.set(name,bytes)
+  offset+=size
+  status.textContent='正在检查本地模型包 · '+source.size+' / '+parts.length
+  bar.value=source.size/parts.length
+ }
+ status.textContent='正在解压校验'
+ const files=await decode(source)
  const cache=await openCache()
- const queue=parts.filter(([file])=>!stored.has(file))
+ stored.clear()
+ for(const part of parts)await save(cache,part,source.get(part[0]))
+ ready=true
+ return files
+}
+async function prepare(file,status,bar){
+ if(typeof DecompressionStream!=='function')throw Error('浏览器无法解压模型，请升级系统或浏览器')
+ if(scan)await scan
+ else if(!file)await readLocal()
+ if(file)return importFile(file,status,bar)
+ const cache=await openCache()
+ const queue=parts.filter(([name])=>!stored.has(name)).map(part=>({part,attempt:0,offset:0}))
  let failure
  async function worker(){
-  while(queue.length&&!failure){
-   const part=queue.shift()
-   const [file,,sha]=part
+  while(queue.length){
+   const job=queue.shift()
+   const name=job.part[0]
    try{
-    const bytes=checked.get(file)??await download(part)
-    checked.set(file,bytes)
-    if(cache)try{
-     await cache.put('/_pose/'+sha,new Response(bytes))
-     stored.add(file)
-    }catch{}
+    if(job.retryAt>Date.now())await new Promise(r=>setTimeout(r,job.retryAt-Date.now()))
+    const bytes=checked.get(name)??await download(job)
+    await save(cache,job.part,bytes)
     progress('下载并校验')
-   }catch(e){failure=e}
+   }catch(e){
+    if(++job.attempt===timeouts.length){failure??=e;continue}
+    progress(job.offset?'正在断点续传':'自动重试 '+job.attempt)
+    job.retryAt=Date.now()+800*job.attempt
+    queue.push(job)
+   }
   }
  }
  await Promise.all([worker(),worker(),worker()])
  if(failure)throw failure
  progress('正在解压校验')
- const wasm=await unpack(groups[0])
- const pose=await unpack(groups[1])
+ const files=await decode(checked)
  ready=true
- return {wasm,pose}
+ return files
 }
-async function resources(status,bar){
+async function resources(status,bar,file){
  const listener={status,bar}
  listeners.add(listener)
  try{
   progress('正在准备识别文件')
-  preparing??=prepare().finally(()=>{preparing=undefined})
+  preparing??=prepare(file,status,bar).finally(()=>{preparing=undefined})
   const files=await preparing
   status.textContent=modelSaved()?'模型已保存并校验':'模型已校验 · 仅本页可用'
   return files
  }catch(e){
-  ready=false
-  status.textContent='模型准备失败 ('+checked.size+'/'+parts.length+') · '+String(e.message||e).slice(0,100)
+  status.textContent=(file?'导入失败':'模型准备失败')+' · '+String(e.message||e).slice(0,100)
   throw e
  }finally{listeners.delete(listener)}
+}
+export async function importPose(file,status,bar){
+ if(!file||preparing){
+  status.textContent=!file?'请先选择模型包':'正在准备模型，请完成后再导入'
+  throw Error(status.textContent)
+ }
+ await resources(status,bar,file)
 }
 export async function preparePose(status,bar){
  await resources(status,bar)

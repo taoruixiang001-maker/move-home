@@ -1,10 +1,11 @@
-import {preparePose,checkPoseSaved,modelSaved} from './vision.mjs'
+import {importPose,preparePose,checkPoseSaved,modelSaved} from './vision.mjs'
 const $=id=>document.getElementById(id)
 const badge=$('offline'),button=$('download'),status=$('packStatus'),bar=$('packBar')
+const picker=$('poseFile'),chooseFile=$('importPose')
 const version=document.querySelector('meta[name="move-shell"]').content
 const scope=new URL('./',import.meta.url).href
 const sw=navigator.serviceWorker
-let registration,updating=false,checking,downloading=false,shellReady=false
+let registration,updating=false,checking,busy=false,shellReady=false
 function notice(){
  $('update').hidden=!(registration?.waiting&&sw.controller)
 }
@@ -53,13 +54,17 @@ function checkCourse(){
   return ok
  })
 }
+let packError=''
 function show(){
  const ready=shellReady&&modelSaved()
  badge.textContent=ready?'✓ 已可离线练习':shellReady?'✓ 节奏课可离线':'离线课程尚未就绪'
- if(downloading)return
+ if(busy)return
  button.hidden=ready
+ chooseFile.hidden=modelSaved()
  bar.hidden=true
+ if(modelSaved())packError=''
  if(ready)status.textContent='✓ 已可离线练习 · 课程和相机模型已校验'
+ else if(packError)status.textContent=packError
  else if(modelSaved())status.textContent='模型已保存，点左侧按钮补齐课程。'
  else if(shellReady)status.textContent='相机模型未保存完整，请用 Wi-Fi 下载，无需开相机。'
  else status.textContent='离线包未齐，请联网继续或更新版本。'
@@ -70,39 +75,53 @@ export async function checkOffline(){
   status.textContent=badge.textContent='当前浏览器仅支持在线练习'
   return
  }
- if(!downloading&&button.hidden){
+ if(!busy&&button.hidden){
   status.textContent=badge.textContent='正在检查离线包…'
  }
- await Promise.all([checkCourse(),checkPoseSaved().catch(()=>false)])
+ const courseReady=checkCourse()
+ const local=await checkPoseSaved().catch(()=>false)
+ if(!busy)chooseFile.hidden=local
+ await courseReady
  show()
 }
-button.onclick=async()=>{
- if(!sw||downloading)return
- downloading=button.disabled=true
- bar.hidden=false;button.textContent='下载中…'
+button.onclick=()=>preparePack()
+chooseFile.onclick=()=>{if(!busy)picker.click()}
+picker.onchange=()=>{
+ const file=picker.files?.[0]
+ picker.value=''
+ if(file&&!chooseFile.hidden)return preparePack(file)
+}
+async function preparePack(file){
+ if(!sw||busy)return
+ busy=button.disabled=chooseFile.hidden=true
+ packError=''
+ bar.value=0;bar.hidden=false
+ button.textContent=file?'导入中…':'下载中…'
  status.textContent='准备离线包，请保持页面打开…'
  checkCourse()
- let error
  try{
-  await preparePose(status,bar)
+  if(file)await importPose(file,status,bar)
+  else await preparePose(status,bar)
   status.textContent='模型已校验，正在准备课程，可先跟练…'
+  await checkCourse()
+  if(!modelSaved())packError='模型未能保存，请检查存储空间后继续。'
  }catch{
-  error=status.textContent.includes('升级')?'当前浏览器无法解压模型，请升级系统或浏览器。':'下载中断。连上 Wi-Fi 后点“继续下载”，已保存的部分会保留。'
+  if(status.textContent.includes('升级'))packError='当前浏览器无法解压模型，请升级系统或浏览器。'
+  else if(status.textContent.includes('完成后再导入'))packError='相机正在准备模型，请稍后再导入。'
+  else if(status.textContent.includes('空间'))packError='模型未能保存，请检查存储空间后继续。'
+  else packError=file?'导入失败，请重新选择完整的 MOVE 模型文件（.bin），或继续下载。':'下载中断。连上 Wi-Fi 后点“继续下载”，已保存的部分会保留。'
  }
- if(!error)await checkCourse()
- downloading=button.disabled=false
+ busy=button.disabled=false
  button.textContent='继续下载'
  show()
- if(error&&!button.hidden)status.textContent=error
- else if(!modelSaved())status.textContent='模型未能保存，请检查存储空间后继续。'
 }
 if(sw){
  document.addEventListener('visibilitychange',()=>{
-  if(!document.hidden&&!downloading)return checkOffline()
+  if(!document.hidden&&!busy)return checkOffline()
  })
  sw.addEventListener('controllerchange',()=>{
   if(updating)location.reload()
-  else if(!downloading)checkOffline()
+  else if(!busy)checkOffline()
  })
  $('update').onclick=()=>{
   if(!registration?.waiting){location.reload();return}

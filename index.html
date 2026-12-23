@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN">
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="move-shell" content="move-shell-20261223-8">
+<meta name="move-shell" content="move-shell-20261223-9">
 <meta name="theme-color" content="#101715">
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="apple-touch-icon" sizes="180x180" href="./move-180.png">
@@ -39,6 +39,7 @@ header strong{font:italic 900 23px/1 Arial,sans-serif;letter-spacing:-1px;white-
 #home>p{margin:3px 0 21px}
 #pack{margin:-6px 0 16px;color:var(--dim);font-size:13px;overflow-wrap:anywhere}
 #download{flex-shrink:0;color:var(--lime);border:1px solid #627c4c}
+#importPose{display:block;background:none;color:var(--lime);font-size:13px;padding:6px 0;text-align:left}
 #packBar{display:block;width:100%;margin-top:6px}
 #catalog{display:grid;gap:13px;margin-bottom:22px}
 .card{display:grid;grid-template-columns:36% 1fr auto;align-items:center;gap:14px;text-align:left;padding:0 13px 0 0;border:1px solid #34433c;border-radius:21px;overflow:hidden;background:#1d2924}
@@ -74,7 +75,10 @@ header strong{font:italic 900 23px/1 Arial,sans-serif;letter-spacing:-1px;white-
 <h1>动作库</h1><p class="muted">先空手试做 2 次，再跟练 6 次。随时可以停。</p>
 <div id="pack" class="spread">
 <button id="download">下载离线包</button>
-<div><span role="status" id="packStatus">建议用 Wi-Fi，含相机模型，无需开相机。</span><progress hidden max="1" value="0" id="packBar" aria-label="模型下载进度"></progress></div>
+<div><span role="status" id="packStatus">建议用 Wi-Fi，含相机模型，无需开相机。</span><progress hidden max="1" value="0" id="packBar" aria-label="模型准备进度"></progress>
+<button hidden id="importPose">下载慢？导入模型文件</button>
+<input hidden type="file" id="poseFile">
+</div>
 </div>
 <div id="catalog"></div>
 <p class="muted">每课都有慢放和分步示范。节奏跟练不开相机，由你确认次数。</p>
